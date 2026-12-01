@@ -92,6 +92,13 @@ or any error text a caller can provoke (including passing the identity itself as
 
 ## Changes
 
+### 0.6.0
+
+- The endpoints moved to ikigai-core 0.5.7, which enables clean reuse by default.
+  Hosts using the endpoints must use core 0.5 types. The standalone age API is unchanged.
+- The conformance tests now use ikigai-conformance 0.16.0 so they use the same core as
+  the endpoints.
+
 ### 0.5.2
 
 - **Plugin keys** (ledger #4515): `seal_dyn` and `seal_armored_dyn` seal to any mix of
