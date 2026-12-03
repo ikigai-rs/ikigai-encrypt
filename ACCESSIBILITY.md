@@ -21,12 +21,23 @@ person reads is its refusals and errors.
   `MissingArgument` naming it (`in`, `to`, `key`); an unusable one is `InvalidArgument` naming
   the argument, with a sentence that starts with the endpoint's IRI (`kernel_error`, `key_iri`,
   `sub_failure`), for example ``urn:encrypt:decrypt: the `key` resource holds no age identity
-  (expected AGE-SECRET-KEY-1…)`` or `urn:encrypt:encrypt: bad age recipient on line 2: …`; a
+  (expected AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1…)`` or `urn:encrypt:encrypt: bad age recipient on line 2: …`; a
   wrong key or an altered
   header is `Denied`; a verb other than Source is refused in a sentence.
 - **The library's errors** (`src/age.rs`, the `Display` of `age::Error`): text descriptions,
   such as `the recipient on line 3 is a low-order X25519 point; anyone could open a file sealed
   to it, so it is refused`.
+- **Recipients of two kinds in one seal** (`Error::IncompatibleRecipients`, and on the
+  encrypt endpoint `InvalidArgument` on `to`): age refuses one file to a post-quantum
+  recipient beside a classical one. The sentence names both kinds in words and says what to
+  do, for example `a post-quantum recipient (such as age1pq1…) and a classical recipient
+  (such as X25519 age1…, or a plugin key that is not post-quantum) cannot be recipients of
+  the same file; nothing was sealed. A file also sealed to a classical recipient is no
+  stronger than that recipient, so age refuses the mix. Seal to post-quantum recipients
+  only: give each classical device a hybrid key (age-keygen -pq) and list its age1pq1…
+  recipient instead. To keep a classical recipient, seal a separate file to it`. It names
+  no key. When a plugin declares other labels, those labels (the plugin's own text) are
+  named, and the advice is to seal to one kind only.
 - **An identity's failure** (`Error::Identity`, from `open_dyn`): `an identity could not
   unwrap the file key: …; the file was not judged. Check that the identity's plugin is
   installed and its device is present`. The detail after the colon is the plugin's or
@@ -46,7 +57,8 @@ The intended rules, with the scope of verification recorded below:
 - A bad key line is named by its line NUMBER and never echoed, and a key passed by value is
   refused without repeating it, so a private key never reaches an error message.
 - Invalid key arguments explain that an IRI naming a key resource is expected; empty key
-  resources name the expected `age1…` recipient or `AGE-SECRET-KEY-1…` identity. Other parse
+  resources name both expected forms: an `age1pq1…` or `age1…` recipient, or an
+  `AGE-SECRET-KEY-PQ-1…` or `AGE-SECRET-KEY-1…` identity. Other parse
   failures carry the dependency's detail, which may not explain how to recover.
 - This repository's message templates express meaning in words, without color, terminal
   control sequences or markup. Dependency errors and resource identifiers are interpolated;
@@ -124,3 +136,4 @@ through [private vulnerability reporting](https://github.com/ikigai-rs/ikigai-en
 | 2026-10-31 | First version. |
 | 2026-11-12 | Added Pass / Fail / Blocked results, current main test evidence, review scope and explicit unrun host and assistive-technology checks. |
 | 2026-11-27 | Listed `Error::Identity` (plugin keys, ledger #4515) and its dependency-supplied detail. |
+| 2026-12-02 | Listed `Error::IncompatibleRecipients` (post-quantum keys, ledger #4702) and the empty-key refusals that now name both key forms. The results table above is the 2026-11-12 review; the checks for this change are recorded in its pull request. |

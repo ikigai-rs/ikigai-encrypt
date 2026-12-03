@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use age_core::format::{FileKey, Stanza};
 use age_core::secrecy::ExposeSecret;
 use ikigai_encrypt::age::{
-    open, open_dyn, seal, seal_dyn, DynIdentity, DynRecipient, Error, Identity,
+    open, open_dyn, seal, seal_dyn, DynIdentity, DynRecipient, Error, Identity, RecipientKind,
 };
 
 const TAG: &str = "standin";
@@ -252,7 +252,17 @@ fn recipients_with_different_labels_are_refused_together() {
     };
     let x25519 = Identity::generate().to_public();
     let err = seal_dyn(b"secret", &[&x25519, &alone]).unwrap_err();
-    assert!(matches!(err, Error::Seal(_)), "{err:?}");
+    // Since 0.7.0 age's refusal is typed, naming both kinds (it was `Error::Seal`).
+    assert_eq!(
+        err,
+        Error::IncompatibleRecipients {
+            first: RecipientKind::Classical,
+            other: RecipientKind::Labeled(vec!["standin-alone".to_string()]),
+        }
+    );
+    let text = err.to_string();
+    assert!(text.contains("standin-alone"), "{text}");
+    assert!(text.contains("one kind only"), "says what to do: {text}");
     // Alone, it seals.
     assert!(seal_dyn(b"secret", &[&alone]).is_ok());
 }

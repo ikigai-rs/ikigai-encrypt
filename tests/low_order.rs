@@ -18,11 +18,11 @@
 // The endpoints are a default feature; a `--no-default-features` build has none to test.
 #![cfg(feature = "endpoints")]
 
-use age::x25519::Identity;
 use ikigai_core::{
     ArgRef, Capability, Error, Exact, FnEndpoint, Invocation, Iri, Kernel, ReprType,
     Representation, Request, Result as CoreResult, Verb,
 };
+use ikigai_encrypt::age::Identity;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 

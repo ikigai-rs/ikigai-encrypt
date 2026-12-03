@@ -65,7 +65,6 @@
 #![cfg(feature = "endpoints")]
 
 use age::secrecy::ExposeSecret;
-use age::x25519::Identity;
 use async_trait::async_trait;
 use ikigai_conformance::{Check, Fixture, Report, Suite};
 use ikigai_core::{
@@ -73,6 +72,7 @@ use ikigai_core::{
     Iri, Kernel, MemoryContentStore, MetaRenderer, ReprType, Representation, Request,
     Result as CoreResult, Verb,
 };
+use ikigai_encrypt::age::Identity;
 use ikigai_encrypt::CAP_DECRYPT;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
