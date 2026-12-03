@@ -1,13 +1,14 @@
 [package]
 name = "ikigai-encrypt"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
+rust-version = "1.88"
 license = "MIT OR Apache-2.0"
-description = "Public-key encryption module for ikigai — the dual of ikigai-sign. `urn:encrypt:encrypt` (open) seals bytes to one or more recipient public keys (age / X25519); `urn:encrypt:decrypt` (requires `urn:cap:decrypt`) opens them with a kernel-resolved identity. Keys are age recipients/identities resolved through the kernel — no keygen here (that is the secret module's job). Multi-recipient so an inbox can be encrypted to all of an owner's devices at once."
+description = "Public-key encryption module for ikigai — the dual of ikigai-sign. `urn:encrypt:encrypt` (open) seals bytes to one or more recipient public keys (age: post-quantum hybrid mlkem768x25519, or X25519); `urn:encrypt:decrypt` (requires `urn:cap:decrypt`) opens them with a kernel-resolved identity. Keys are age recipients/identities resolved through the kernel — no keygen here (that is the secret module's job). Multi-recipient so an inbox can be encrypted to all of an owner's devices at once."
 authors = ["Brian Sletten <brian.sletten@gmail.com>"]
 repository = "https://github.com/ikigai-rs/ikigai-encrypt"
 homepage = "https://github.com/ikigai-rs/ikigai-encrypt"
-keywords = ["ikigai", "roc", "encryption", "age", "x25519"]
+keywords = ["ikigai", "roc", "encryption", "age", "post-quantum"]
 categories = ["cryptography"]
 
 [features]
@@ -31,40 +32,44 @@ ikigai-core = { version = "0.5.7", optional = true }
 async-trait = { version = "0.1", optional = true }
 futures = { version = "0.3", default-features = false, features = ["std", "async-await"], optional = true }
 
-# The `age` file-encryption format (X25519 recipients, ChaCha20-Poly1305, ASCII armor).
+# The `age` file-encryption format (post-quantum hybrid and X25519 recipients,
+# ChaCha20-Poly1305, ASCII armor). 0.13.0 is the first release with `age::pq`, the
+# hybrid ML-KEM-768 + X25519 recipient (`mlkem768x25519`, ledger #4702); its MSRV is 1.87.
 # Well-audited, self-describing ciphertext, and NATIVE multi-recipient — so the encrypted
 # inbox can name every one of the owner's device keys and any of them decrypts. Its `armor`
 # feature (the ASCII-armored output that travels cleanly as an RDF/text literal) is this
 # crate's `armor` feature, above. No keygen feature: this module never mints keys (the
-# secret module does); `Identity::generate` is age's core API, not a feature.
-age = { version = "0.11", default-features = false }
+# secret module does); `Identity::generate` is age's core API, not a feature. `legacy`
+# keeps X25519 sealing (0.13 gates it, and the X25519 identity's `generate`, behind it):
+# every older file and every key in the field is X25519, and a consumer chooses when to
+# move. It is on in age's defaults, so it is no wider than the old line.
+age = { version = "0.13.0", default-features = false, features = ["legacy"] }
 # age's key traits speak `age_core::format::{FileKey, Stanza}`, which `age` does not
 # re-export. `open_dyn` wraps each identity it is handed in an adapter that implements the
 # trait (to tell an identity's failure from the file's), so it names both. Already in the
-# graph through `age` 0.11, at the version it asks for: nothing new is compiled. No
+# graph through `age` 0.13, at the version it asks for: nothing new is compiled. No
 # `plugin` feature, here or on `age`: this module never runs a plugin binary (a host
 # builds the plugin identity or recipient and passes it in).
-age-core = { version = "0.11", default-features = false }
+age-core = { version = "0.13.0", default-features = false }
 
-# The low-order recipient check (ledger #853, bug 1). Both are already in the graph
-# through `age`, at the versions `age` 0.11 asks for, so nothing new is compiled. The
-# check decodes the recipient exactly as age does (bech32 0.9, the Bech32 variant, HRP
-# `age`) and runs the same X25519 function age runs, so the two cannot disagree about
-# which points are low order. `x25519-dalek` 2.0.1 is the verified floor for
-# `SharedSecret::was_contributory`; `static_secrets` gives the fixed probe scalar.
-bech32 = "0.9"
-x25519-dalek = { version = "2.0.1", features = ["static_secrets"] }
+# The low-order recipient check (ledger #853, bug 1). The recipient is decoded by
+# `age_core::primitives::bech32_decode`, the decoder age 0.13 itself runs, and multiplied
+# with x25519-dalek 3, the X25519 age 0.13 runs (the same masking of bit 255 and reduction
+# mod p), so the two cannot disagree about which points are low order. Both are already in
+# the graph through `age`, at the versions it asks for: nothing new is compiled.
+# `static_secrets` gives the fixed probe scalar.
+x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
 
 [dev-dependencies]
 futures = "0.3" # block_on for the async endpoint tests
 # Standard padded base64, to build an armored age header by hand in `tests/bodies.rs`
-# (the endless-header bound). 0.21.0 is the first release with the `Engine` API; `age`
-# 0.11 already pulls base64 0.21, so nothing new is compiled (auth-drift, ledger #4169).
+# (the endless-header bound). 0.21.0 is the first release with the `Engine` API. `age`
+# 0.13 pulls base64 0.23; this test-only line stays on 0.21, whose API the test uses.
 base64 = "0.21.0"
 # `tests/library.rs` builds a file the way ikigai-layers' `at_rest.rs` does, with `age`
 # called directly, and opens it with this crate's `age::open`. The same line the library
 # takes; a dev-dependency adds no feature to a consumer's build.
-age = { version = "0.11", default-features = false }
+age = { version = "0.13.0", default-features = false, features = ["legacy"] }
 # The module recipe as one test (`tests/conformance.rs`): walks every bound endpoint and
 # reports every violation at once, SPACE-NAME included (0.6.0) and REQUIRED (0.8.0). 0.9 adds
 # core 0.1.105's contract-shape checks (REQUIRED probes input groups, OUTPUTS honors

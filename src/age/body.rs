@@ -22,10 +22,11 @@ mod armor;
 const ENCRYPT: &str = "urn:encrypt:encrypt";
 const DECRYPT: &str = "urn:encrypt:decrypt";
 const TRANSFER: usize = 16 * 1024;
-/// The most header bytes age may buffer before the payload starts. age 0.11 reads the
-/// header into one growing buffer until it parses, with no bound of its own, so a
-/// streamed input that never ends its header would be held whole. An X25519 stanza is
-/// about 100 bytes, so this leaves room for thousands of recipients.
+/// The most header bytes age may buffer before the payload starts. age reads the header
+/// into one growing buffer until it parses, with no bound of its own, so a streamed input
+/// that never ends its header would be held whole. An X25519 stanza is about 100 bytes and
+/// a post-quantum `mlkem768x25519` one about 1,550, so this leaves room for hundreds of
+/// post-quantum recipients and thousands of X25519 ones.
 const HEADER_LIMIT: u64 = 1024 * 1024;
 
 /// Only the current transfer's output is held here. The age writer retains its own
@@ -80,7 +81,7 @@ pub(crate) fn seal(input: Body, recipients: &[Recipient]) -> Result<Body> {
         )
         .map_err(|e| super::Error::Seal(e.to_string()))?;
         ::age::Encryptor::with_recipients(recipients.iter().map(|r| r as &dyn ::age::Recipient))
-            .map_err(|e| super::Error::Seal(e.to_string()))?
+            .map_err(super::encrypt_error)?
             .wrap_output(armor)
             .map_err(|e| super::Error::Seal(e.to_string()))
     })

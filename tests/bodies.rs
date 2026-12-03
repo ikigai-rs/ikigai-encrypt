@@ -614,7 +614,7 @@ fn endless_header(first: Vec<u8>, chunk: Vec<u8>, count: usize, polled: Arc<Atom
     ))
 }
 
-/// age 0.11 buffers a header whole until it parses. A streamed header that never ends
+/// age buffers a header whole until it parses. A streamed header that never ends
 /// is refused at a fixed bound, as `OverBudget`, without draining the producer: before,
 /// all 8 MiB was read and held under a 1 KiB budget, then refused only at end of input.
 #[test]
@@ -678,4 +678,70 @@ fn a_large_recipient_list_still_opens_streamed() {
         let result = block_on(k.issue(request("decrypt", reference()), &Capability::root()));
         assert_eq!(result.unwrap().bytes, b"hello");
     }
+}
+
+/// Post-quantum keys (ledger #4702) on the streamed path: an `age1pq1…` recipient seals a
+/// body, an `AGE-SECRET-KEY-PQ-1…` identity opens one, and the header bound still admits
+/// a pq stanza (about 1,550 bytes, against about 100 for X25519).
+#[test]
+fn streamed_encrypt_and_decrypt_take_post_quantum_keys() {
+    block_on(async {
+        let id = Identity::generate_pq();
+        let capability = Capability::root();
+        let bindings = ikigai_core::Bindings::default();
+
+        let k = kernel(id.to_public().to_string());
+        let req = request("encrypt", ArgRef::Inline(b"hybrid".to_vec()));
+        let invocation = Invocation::with_issuer(&req, &bindings, &capability, &k);
+        let sealed = ikigai_encrypt::Encrypt
+            .invoke_body(&invocation)
+            .await
+            .unwrap()
+            .bytes
+            .collect(16 * 1024)
+            .await
+            .unwrap();
+        assert_eq!(
+            age::open(&sealed, std::slice::from_ref(&id)).unwrap(),
+            b"hybrid"
+        );
+
+        let k = kernel(id.to_string().expose_secret().to_string());
+        let req = request("decrypt", ArgRef::Inline(sealed.to_vec()));
+        let invocation = Invocation::with_issuer(&req, &bindings, &capability, &k);
+        let body = ikigai_encrypt::Decrypt
+            .invoke_body(&invocation)
+            .await
+            .unwrap();
+        assert_eq!(body.bytes.collect(1024).await.unwrap().as_ref(), b"hybrid");
+    });
+}
+
+/// age's refusal to mix a post-quantum recipient with an X25519 one reaches a streamed
+/// encrypt as `InvalidArgument` on `to`, naming both kinds.
+#[test]
+fn streamed_encrypt_refuses_mixed_recipient_kinds_on_to() {
+    block_on(async {
+        let list = format!(
+            "{}\n{}\n",
+            Identity::generate_pq().to_public(),
+            Identity::generate().to_public()
+        );
+        let k = kernel(list);
+        let req = request("encrypt", ArgRef::Inline(b"x".to_vec()));
+        let capability = Capability::root();
+        let bindings = ikigai_core::Bindings::default();
+        let invocation = Invocation::with_issuer(&req, &bindings, &capability, &k);
+        let Err(err) = ikigai_encrypt::Encrypt.invoke_body(&invocation).await else {
+            panic!("a mixed list must be refused");
+        };
+        match err {
+            Error::InvalidArgument { name, detail } => {
+                assert_eq!(name, "to");
+                assert!(detail.contains("post-quantum recipient"), "{detail}");
+                assert!(detail.contains("classical recipient"), "{detail}");
+            }
+            other => panic!("expected InvalidArgument on `to`, got {other:?}"),
+        }
+    });
 }

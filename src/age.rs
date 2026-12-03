@@ -27,12 +27,41 @@
 //! assert_eq!(open(&sealed, &identities).unwrap(), b"attack at dawn");
 //! ```
 //!
+//! # Post-quantum keys
+//!
+//! [`Identity`] and [`Recipient`] are either kind age 0.13 has natively: the post-quantum
+//! HYBRID (`mlkem768x25519`: ML-KEM-768 + X25519; `AGE-SECRET-KEY-PQ-1…` and `age1pq1…`)
+//! or the classical X25519 (`AGE-SECRET-KEY-1…` and `age1…`). Both parse wherever a key
+//! is parsed, and an identity file may hold both. **For anything new, mint a hybrid
+//! identity with [`Identity::generate_pq`]**: being hybrid, it is never weaker than X25519,
+//! and a file sealed to it stays closed against a future quantum computer. X25519 keys
+//! still seal and open, so every file an older release wrote still opens.
+//!
+//! One file is sealed to recipients of one kind. age refuses a post-quantum recipient
+//! beside a classical one (the file would be no stronger than the classical one), and
+//! this crate answers that as [`Error::IncompatibleRecipients`], naming both kinds.
+//!
+//! ```
+//! use ikigai_encrypt::age::{open, seal, Error, Identity, RecipientKind};
+//! let new_laptop = Identity::generate_pq();
+//! let old_phone = Identity::generate();
+//! let sealed = seal(b"hello", &[new_laptop.to_public()]).unwrap();
+//! assert_eq!(open(&sealed, &[old_phone.clone(), new_laptop.clone()]).unwrap(), b"hello");
+//! assert_eq!(
+//!     seal(b"hello", &[new_laptop.to_public(), old_phone.to_public()]).unwrap_err(),
+//!     Error::IncompatibleRecipients {
+//!         first: RecipientKind::PostQuantum,
+//!         other: RecipientKind::Classical,
+//!     }
+//! );
+//! ```
+//!
 //! # Plugin keys
 //!
 //! [`seal_dyn`], `seal_armored_dyn` and [`open_dyn`] take age's own key traits,
-//! [`DynRecipient`] and [`DynIdentity`], so one call can seal to any mix of X25519 and
-//! plugin recipients (`age1se1…`, `age1yubikey1…`, `age1tpm1…`, `age1tag1…`) and open with
-//! an X25519 identity or a plugin one: a Secure Enclave, YubiKey or TPM key.
+//! [`DynRecipient`] and [`DynIdentity`], so one call can seal to any mix of native and
+//! plugin recipients that age allows together (`age1se1…`, `age1yubikey1…`, `age1tpm1…`, `age1tag1…`) and open with
+//! a native identity or a plugin one: a Secure Enclave, YubiKey or TPM key.
 //!
 //! This crate is a MODULE, so it never runs a plugin binary. The line falls at
 //! construction: a host-role crate turns on `age`'s `plugin` feature itself and builds
@@ -52,21 +81,18 @@ use std::str::FromStr;
 use ::age_core::format::{FileKey, Stanza};
 
 /// `Identity::to_string` answers a `SecretString`; this trait reads it. Re-exported from
-/// the `secrecy` crate `age` 0.11 uses, so the two always agree.
+/// the `secrecy` crate `age` 0.13 uses, so the two always agree.
 pub use ::age::secrecy::ExposeSecret;
-/// An X25519 age identity (`AGE-SECRET-KEY-1…`), re-exported from `age` 0.11 so a caller
-/// can name it without depending on `age`. [`Identity::generate`] mints one, and
-/// [`Identity::to_public`] gives its [`Recipient`].
-pub use ::age::x25519::Identity;
-/// An X25519 age recipient (`age1…`), re-exported from `age` 0.11. Parse one with
-/// [`parse_recipients`], which refuses a low-order point; `Recipient::from_str` does not.
-pub use ::age::x25519::Recipient;
-/// Any age identity: `age`'s own `Identity` trait, re-exported from `age` 0.11 and named
-/// apart from the X25519 [`Identity`]. An X25519 [`Identity`] is one; so is a plugin
+
+mod keys;
+pub use keys::{Identity, Recipient, RecipientKind};
+
+/// Any age identity: `age`'s own `Identity` trait, re-exported from `age` 0.13 and named
+/// apart from this crate's [`Identity`]. An [`Identity`] is one; so is a plugin
 /// identity a host built (`age::plugin::IdentityPluginV1`). [`open_dyn`] takes them.
 pub use ::age::Identity as DynIdentity;
-/// Any age recipient: `age`'s own `Recipient` trait, re-exported from `age` 0.11 and named
-/// apart from the X25519 [`Recipient`]. An X25519 [`Recipient`] is one; so is a plugin
+/// Any age recipient: `age`'s own `Recipient` trait, re-exported from `age` 0.13 and named
+/// apart from this crate's [`Recipient`]. A [`Recipient`] is one; so is a plugin
 /// recipient a host built (`age::plugin::RecipientPluginV1`). [`seal_dyn`] takes them.
 pub use ::age::Recipient as DynRecipient;
 
@@ -89,7 +115,7 @@ pub enum Error {
     /// The text holds no key at all (only blank lines and `#` comments).
     NoKeys,
     /// The recipient on line `line` is a low-order X25519 point: anyone could open a file
-    /// sealed to it, and `age` 0.11 panics sealing to it. The whole list is refused, since
+    /// sealed to it, and `age` 0.13 panics sealing to it. The whole list is refused, since
     /// sealing to the rest would silently drop a device the caller named.
     LowOrder {
         /// The 1-based line number.
@@ -103,6 +129,16 @@ pub enum Error {
     },
     /// [`seal`] was given no recipients.
     NoRecipients,
+    /// age refused to seal one file to recipients of two kinds: `first`, the first
+    /// recipient given, and `other`, the first one that differs from it. A post-quantum
+    /// recipient beside a classical one is the case that matters: the file would be no
+    /// stronger than the classical one, which would defeat it. Nothing was sealed.
+    IncompatibleRecipients {
+        /// The kind of the first recipient.
+        first: RecipientKind,
+        /// The kind of the first recipient that differs from it.
+        other: RecipientKind,
+    },
     /// Sealing failed in `age` or in writing the output.
     Seal(String),
     /// The input is not an age file (armored or binary, as the build accepts), or its
@@ -158,6 +194,27 @@ impl std::fmt::Display for Error {
                 "the recipient on line {line} could not be decoded for the low-order check"
             ),
             Error::NoRecipients => f.write_str("no recipients to seal to"),
+            Error::IncompatibleRecipients { first, other } => {
+                write!(
+                    f,
+                    "{first} and {other} cannot be recipients of the same file; nothing was sealed. "
+                )?;
+                let pq = RecipientKind::PostQuantum;
+                if *first == pq || *other == pq {
+                    f.write_str(
+                        "A file also sealed to a classical recipient is no stronger than that \
+                         recipient, so age refuses the mix. Seal to post-quantum recipients \
+                         only: give each classical device a hybrid key (age-keygen -pq) and \
+                         list its age1pq1… recipient instead. To keep a classical recipient, \
+                         seal a separate file to it",
+                    )
+                } else {
+                    f.write_str(
+                        "Seal to recipients of one kind only, or seal a separate file to each \
+                         kind",
+                    )
+                }
+            }
             Error::Seal(why) => write!(f, "sealing failed: {why}"),
             Error::NotAge(why) => write!(f, "not age ciphertext: {why}"),
             Error::NoMatchingKey => f.write_str("no identity matched any of the recipients"),
@@ -186,9 +243,11 @@ fn key_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
         .filter(|(_, l)| !l.is_empty() && !l.starts_with('#'))
 }
 
-/// Parse an identity file in age's format, as `age-keygen -o key.txt` writes it and
-/// `age -d -i` reads it: one `AGE-SECRET-KEY-1…` per line, blank lines and `#` comments
-/// skipped, any number of identities (any one that matches opens a file), in order.
+/// Parse an identity file in age's format, as `age-keygen -o key.txt` (or `age-keygen -pq`)
+/// writes it and `age -d -i` reads it: one identity per line, post-quantum
+/// (`AGE-SECRET-KEY-PQ-1…`) or X25519 (`AGE-SECRET-KEY-1…`), blank lines and `#` comments
+/// skipped, any number of identities of either kind (any one that matches opens a file),
+/// in order.
 /// Plugin identities are not parsed here (nothing here runs plugins): a host builds one
 /// and passes it to [`open_dyn`].
 ///
@@ -220,11 +279,14 @@ pub fn parse_identities(text: &str) -> Result<Vec<Identity>, Error> {
     Ok(identities)
 }
 
-/// Parse a recipient list: one `age1…` per line, blank lines and `#` comments skipped.
+/// Parse a recipient list: one per line, post-quantum (`age1pq1…`) or X25519 (`age1…`),
+/// blank lines and `#` comments skipped.
 ///
-/// Every recipient is checked for LOW ORDER before age sees it (ledger #853): a low-order
-/// point is [`Error::LowOrder`] naming its line, and it refuses the whole list. A bad line
-/// is [`Error::BadKey`]; a list with no recipient is [`Error::NoKeys`].
+/// Every X25519 recipient is checked for LOW ORDER before age sees it (ledger #853): a
+/// low-order point is [`Error::LowOrder`] naming its line, and it refuses the whole list.
+/// A bad line is [`Error::BadKey`]; a list with no recipient is [`Error::NoKeys`]. A list
+/// may name both kinds; age's rule on mixing them is applied when the list is sealed to
+/// ([`Error::IncompatibleRecipients`]).
 ///
 /// ```
 /// use ikigai_encrypt::age::{parse_recipients, Error, Identity};
@@ -246,11 +308,14 @@ pub fn parse_recipients(text: &str) -> Result<Vec<Recipient>, Error> {
             line,
             detail: e.to_string(),
         })?;
-        match recipient_point(key) {
-            Some(point) if !is_low_order(point) => recipients.push(recipient),
-            Some(_) => return Err(Error::LowOrder { line }),
-            None => return Err(Error::Unchecked { line }),
+        if let Recipient::X25519(_) = recipient {
+            match recipient_point(key) {
+                Some(point) if !is_low_order(point) => {}
+                Some(_) => return Err(Error::LowOrder { line }),
+                None => return Err(Error::Unchecked { line }),
+            }
         }
+        recipients.push(recipient);
     }
     if recipients.is_empty() {
         return Err(Error::NoKeys);
@@ -265,23 +330,24 @@ pub fn parse_recipients(text: &str) -> Result<Vec<Recipient>, Error> {
 /// is not (`the_probe_scalar_is_not_degenerate`).
 const LOW_ORDER_PROBE: [u8; 32] = [0x42; 32];
 
-/// The 32-byte u-coordinate of an `age1…` recipient, decoded exactly as `age` 0.11
-/// decodes it (bech32 0.9, the Bech32 variant, HRP `age`). `age::x25519::Recipient`
-/// does not expose its bytes, so the string is decoded a second time here; `None`
-/// is a spelling age accepted and this decoder did not, and is refused rather than
-/// sealed to unchecked.
+/// The 32-byte u-coordinate of an X25519 `age1…` recipient, decoded by
+/// `age_core::primitives::bech32_decode`, the decoder `age` 0.13 itself runs, with the HRP
+/// it checks (`age`). `age::x25519::Recipient` does not expose its bytes, so the string is
+/// decoded a second time here; `None` is a spelling age accepted and this did not, and is
+/// refused rather than sealed to unchecked.
 fn recipient_point(recipient: &str) -> Option<[u8; 32]> {
-    use bech32::FromBase32;
-    let (hrp, data, variant) = bech32::decode(recipient).ok()?;
-    if hrp != "age" || variant != bech32::Variant::Bech32 {
-        return None;
-    }
-    Vec::<u8>::from_base32(&data).ok()?.try_into().ok()
+    ::age_core::primitives::bech32_decode(
+        recipient,
+        |_| (),
+        |hrp| (hrp.as_str() == "age").then_some(()).ok_or(()),
+        |_, bytes| bytes.collect::<Vec<u8>>().try_into().map_err(|_| ()),
+    )
+    .ok()
 }
 
 /// Whether X25519 with a clamped scalar sends this point to the all-zero output.
 ///
-/// That is the condition `age` 0.11 PANICS on when it seals (`x25519.rs`, "Generated
+/// That is the condition `age` 0.13 PANICS on when it seals (`x25519.rs`, "Generated
 /// the all-zero esk"), and a sealing that did not panic would be worse: the wrapped
 /// file key would be derivable by anyone. The check is the scalar multiplication
 /// itself rather than a list of known small-order u-coordinates because it is the
@@ -311,7 +377,7 @@ fn contained<T>(f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(Err(Error::Panicked))
 }
 
-/// The X25519 recipients as age's trait objects, for the shared sealing path.
+/// The recipients as age's trait objects, for the shared sealing path.
 fn as_dyn_recipients(recipients: &[Recipient]) -> Vec<&dyn DynRecipient> {
     recipients.iter().map(|r| r as &dyn DynRecipient).collect()
 }
@@ -326,19 +392,34 @@ fn seal_into<W: Write>(
         return Err(Error::NoRecipients);
     }
     let seal_error = |e: &dyn std::fmt::Display| Error::Seal(e.to_string());
-    let encryptor = ::age::Encryptor::with_recipients(recipients.iter().copied())
-        .map_err(|e| seal_error(&e))?;
+    let encryptor =
+        ::age::Encryptor::with_recipients(recipients.iter().copied()).map_err(encrypt_error)?;
     let mut writer = encryptor.wrap_output(out).map_err(|e| seal_error(&e))?;
     writer.write_all(plaintext).map_err(|e| seal_error(&e))?;
     writer.finish().map_err(|e| seal_error(&e))
+}
+
+/// age's refusal to start a file, as an [`Error`]: its rule on mixing recipient kinds is
+/// [`Error::IncompatibleRecipients`], naming both; anything else is [`Error::Seal`].
+pub(crate) fn encrypt_error(error: ::age::EncryptError) -> Error {
+    match error {
+        ::age::EncryptError::IncompatibleRecipients { l_labels, r_labels } => {
+            Error::IncompatibleRecipients {
+                first: RecipientKind::from_labels(&l_labels),
+                other: RecipientKind::from_labels(&r_labels),
+            }
+        }
+        other => Error::Seal(other.to_string()),
+    }
 }
 
 /// Seal `plaintext` to every one of `recipients` as BINARY age: any one of their
 /// identities opens it. Two seals of the same bytes differ (a fresh file key each time).
 ///
 /// The output starts with age's header line, `age-encryption.org/v1`. No recipients is
-/// [`Error::NoRecipients`]. Parse recipients with [`parse_recipients`], which refuses a
-/// low-order point.
+/// [`Error::NoRecipients`]. Recipients of two kinds (a post-quantum one beside an X25519
+/// one) are [`Error::IncompatibleRecipients`]. Parse recipients with [`parse_recipients`],
+/// which refuses a low-order point.
 ///
 /// ```
 /// use ikigai_encrypt::age::{seal, Error, Identity};
@@ -352,14 +433,15 @@ pub fn seal(plaintext: &[u8], recipients: &[Recipient]) -> Result<Vec<u8>, Error
     seal_dyn(plaintext, &as_dyn_recipients(recipients))
 }
 
-/// Seal `plaintext` as BINARY age to any mix of X25519 and plugin recipients: any one of
-/// their identities opens it. Otherwise exactly [`seal`].
+/// Seal `plaintext` as BINARY age to any mix of native and plugin recipients that age
+/// allows in one file: any one of their identities opens it. Otherwise exactly [`seal`].
 ///
-/// Each recipient is anything that implements age's [`DynRecipient`]: an X25519
-/// [`Recipient`], or a plugin recipient a host built and passed in (see the module's
+/// Each recipient is anything that implements age's [`DynRecipient`]: a [`Recipient`]
+/// (post-quantum or X25519), or a plugin recipient a host built and passed in (see the module's
 /// "Plugin keys"; this crate never runs the plugin binary itself). age's label rule
-/// holds: recipients whose labels differ (a plugin that must be sealed to alone, say)
-/// are refused as [`Error::Seal`], as is a recipient that fails to wrap the file key.
+/// holds: recipients whose labels differ (a post-quantum one beside a classical one, or a
+/// plugin that must be sealed to alone) are refused as [`Error::IncompatibleRecipients`],
+/// naming both kinds; a recipient that fails to wrap the file key is [`Error::Seal`].
 /// No recipients is [`Error::NoRecipients`].
 ///
 /// An X25519 [`Recipient`] here has the same contract as in [`seal`]: parse it with
@@ -405,7 +487,8 @@ pub fn seal_armored(plaintext: &[u8], recipients: &[Recipient]) -> Result<String
     seal_armored_dyn(plaintext, &as_dyn_recipients(recipients))
 }
 
-/// Seal `plaintext` as ASCII-ARMORED age to any mix of X25519 and plugin recipients.
+/// Seal `plaintext` as ASCII-ARMORED age to any mix of native and plugin recipients that
+/// age allows in one file.
 /// Otherwise exactly [`seal_dyn`]. Needs the `armor` feature.
 ///
 /// ```
@@ -457,7 +540,7 @@ pub fn open(ciphertext: &[u8], identities: &[Identity]) -> Result<Vec<u8>, Error
 }
 
 /// Open age `ciphertext` with whichever of `identities` matches, each one anything that
-/// implements age's [`DynIdentity`]: an X25519 [`Identity`], or a plugin identity a host
+/// implements age's [`DynIdentity`]: an [`Identity`] (post-quantum or X25519), or a plugin identity a host
 /// built and passed in (see the module's "Plugin keys"; this crate never runs the plugin
 /// binary itself). Otherwise exactly [`open`], with one more failure:
 ///
@@ -513,7 +596,7 @@ pub fn open_dyn(ciphertext: &[u8], identities: &[&dyn DynIdentity]) -> Result<Ve
 /// age stops at the first identity that answers, so if it answers with an error, that
 /// error is the decrypt's. `failed` records that it came from an identity and was not
 /// `InvalidHeader`. `InvalidHeader` is what an identity answers for a stanza of its type
-/// that is malformed (the only error age's X25519 identity ever gives), so it stays
+/// that is malformed (the only error age's native identities give), so it stays
 /// [`Error::Rejected`], a property of the file. Anything else an identity answers (a
 /// plugin's failure, a missing plugin, I/O) is [`Error::Identity`].
 struct Watched<'a> {

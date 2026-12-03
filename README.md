@@ -3,8 +3,8 @@
 Public-key encryption as an [ikigai](https://github.com/ikigai-rs) module — the
 **dual of [`ikigai-sign`](https://github.com/ikigai-rs/ikigai-sign)**. Signing proves
 *who*; encryption hides *what*. Two endpoints over the
-[`age`](https://age-encryption.org) format (X25519 recipients, ChaCha20-Poly1305,
-ASCII armor):
+[`age`](https://age-encryption.org) format (post-quantum hybrid `mlkem768x25519` or
+X25519 recipients, ChaCha20-Poly1305, ASCII armor):
 
 ```text
 # seal to a recipient's public key (OPEN — anyone may encrypt to a public key)
@@ -35,7 +35,8 @@ recipient (confidentiality); the recipient decrypts, then verifies.
 
 ## Multi-recipient (the inbox-across-devices case)
 
-The `to` resource may list **several `age1…` recipients, one per line**. A message
+The `to` resource may list **several recipients, one per line**, all of one kind
+(`age1pq1…` or `age1…`, see [Keys](#keys)). A message
 encrypted to all of an owner's device keys can be opened by **any one** of them — so an
 inbox hosted at a public edge can be sealed to your laptop *and* your desktop *and* your
 phone, and you review it from wherever you are, while the edge only ever holds
@@ -43,21 +44,40 @@ ciphertext.
 
 ## Keys
 
-Keys are `age` recipients (`age1…`) and identities (`AGE-SECRET-KEY-1…`), resolved
-**through the kernel** (`to=`/`key=` are resource URIs — a `urn:file:` or a
-`urn:secret:*` — never the key by value; an error never echoes what it was given).
-A host calling the kernel directly may also pass either one as `ArgRef::Reference`,
-which resolves exactly like the by-name IRI.
+Keys are `age` recipients and identities of two kinds, resolved **through the kernel**
+(`to=`/`key=` are resource URIs — a `urn:file:` or a `urn:secret:*` — never the key by
+value; an error never echoes what it was given). A host calling the kernel directly may
+also pass either one as `ArgRef::Reference`, which resolves exactly like the by-name IRI.
 
-Both resources use age's file formats. A **recipients** resource lists one `age1…` per
+| Kind | Recipient | Identity | Choose it for |
+|---|---|---|---|
+| **Post-quantum hybrid** (`mlkem768x25519`: ML-KEM-768 + X25519) | `age1pq1…` (about 2,000 characters) | `AGE-SECRET-KEY-PQ-1…` | **anything new** |
+| Classical X25519 | `age1…` | `AGE-SECRET-KEY-1…` | keys you already have; every older file |
+
+**Choose the hybrid for anything new.** A file sealed only to X25519 today can be opened
+once a large quantum computer exists; a hybrid recipient adds ML-KEM-768 to X25519, so it is
+never weaker than X25519 and stays closed against that. Mint one with
+`age-keygen -pq -o key.txt` (age 1.3 or later) or `Identity::generate_pq()`. X25519 keys
+keep working, for sealing and for opening every file an older release wrote.
+
+Both resources use age's file formats. A **recipients** resource lists one recipient per
 line; an **identity** resource is an age identity file, exactly as
-`age-keygen -o key.txt` writes it: `#` comment lines, blank lines, and one or more
-`AGE-SECRET-KEY-1…` lines, any one of which may open the file. A recipient whose
-X25519 point has low order is refused (anyone could open a file sealed to it). A bad
-line is reported by its line NUMBER, never echoed.
+`age-keygen -o key.txt` (or `age-keygen -pq -o key.txt`) writes it: `#` comment lines,
+blank lines, and one or more identity lines of either kind, any one of which may open the
+file. A recipient whose X25519 point has low order is refused (anyone could open a file
+sealed to it). A bad line is reported by its line NUMBER, never echoed.
 
-**This crate never mints keys** — generating and storing them is the
-secret module's job, exactly as `ikigai-sign` leaves keygen to the secret module.
+**One file, one kind of recipient.** age seals a file to recipients of one kind only: a
+post-quantum file also sealed to an X25519 recipient would be no stronger than X25519, which
+would defeat it. A `to` list naming both kinds is refused on `to`
+(`Error::IncompatibleRecipients` in the library), naming both kinds and what to do: give
+each X25519 device a hybrid key and list its `age1pq1…` recipient instead, or seal a
+separate file to the X25519 one.
+
+**The endpoints never mint keys** — generating and storing them is the secret module's
+job, exactly as `ikigai-sign` leaves keygen to the secret module. The library has
+`Identity::generate_pq()` (and `Identity::generate()` for X25519) for a host that keeps its
+own keys.
 
 ## Caching
 
@@ -91,6 +111,53 @@ or any error text a caller can provoke (including passing the identity itself as
 `key=`) — carries the private key.
 
 ## Changes
+
+### 0.7.0
+
+- **Post-quantum keys** (ledger #4702): `age` and `age-core` move from 0.11 to **0.13.0**,
+  the first release with `age::pq`, the hybrid ML-KEM-768 + X25519 recipient
+  (`mlkem768x25519`). `parse_recipients` accepts `age1pq1…` and `parse_identities` accepts
+  `AGE-SECRET-KEY-PQ-1…` wherever they accepted X25519 keys, and so do both endpoints'
+  `to` and `key` resources and the streamed encryptor. X25519 still seals and opens.
+- `Identity::generate_pq()` mints a hybrid identity, the one to choose for anything new.
+  `Identity::generate()` still mints X25519, so nothing a consumer persists changes shape
+  until it chooses to.
+- `Error::IncompatibleRecipients { first, other }`, with `RecipientKind`: age's refusal to
+  seal one file to recipients of different kinds (a post-quantum one beside an X25519 one),
+  as a sentence naming both kinds and saying what to do. `seal_dyn` returned this refusal
+  as `Error::Seal` before; it is now this variant.
+- Empty-key refusals from the endpoints now name both forms they expect
+  (`age1pq1… or age1…`, `AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1…`), and the endpoint
+  descriptions name both kinds.
+- The low-order X25519 check now decodes with `age_core::primitives::bech32_decode` and
+  multiplies with x25519-dalek 3, the decoder and X25519 that age 0.13 itself runs; the
+  direct `bech32` 0.9 dependency is gone.
+- MSRV is now **Rust 1.88** (`rust-version`): age 0.13 asks 1.87, and its `sha2` 0.11
+  asks 1.88.
+- Interop vectors with the age 1.3.2 CLI, both directions, and a file written by the
+  published 0.6.0, are checked in under `tests/vectors/` with the commands that made them.
+
+**Breaking (minor bump under 0.x).** `age::Identity` and `age::Recipient` were re-exports
+of `age::x25519::{Identity, Recipient}` from age 0.11; they are now this crate's own enums,
+`Identity::{Pq, X25519}` and `Recipient::{Pq, X25519}`, which implement age 0.13's traits.
+`DynIdentity`, `DynRecipient` and `ExposeSecret` are now age 0.13's. A consumer that passes
+age 0.11 types in, or matches `Error::Seal` for the label refusal, needs a follow-up.
+`Recipient` still implements `Hash` (now over its text form), and `Identity` gains a `Debug`
+that names the kind and never the key.
+
+Consumers that need a follow-up (a separate ledger item, not this release):
+**ikigai-secret**, **ikigai-layers** and **ikigai-gonk**.
+
+#### Upgrade from older versions
+
+Every file an older release wrote (X25519 recipients) opens with this release, armored or
+binary: `tests/pq.rs` opens files written by the published 0.6.0. Nothing persisted changes
+shape: `Identity::generate()` still mints X25519, and a consumer decides when to start
+writing post-quantum files (mint with `Identity::generate_pq()`, seal to `age1pq1…`). Code
+that names `ikigai_encrypt::age::{Identity, Recipient}` and only calls `generate`,
+`to_public`, `to_string`, `parse` and the seal/open functions compiles unchanged. Code that
+built `age::x25519::Recipient` itself wraps it: `Recipient::X25519(r)`. A host that turns
+on age features (`plugin`, say) moves its own `age` line to 0.13 with this one.
 
 ### 0.6.0
 
@@ -259,19 +326,19 @@ The endpoints are one face; `ikigai_encrypt::age` is the other, with no kernel, 
 that seals its own files. Take it without the defaults and nothing of the kernel is linked:
 
 ```toml
-ikigai-encrypt = { version = "0.5.2", default-features = false }   # binary age only
+ikigai-encrypt = { version = "0.7.0", default-features = false }   # binary age only
 ```
 
 ```rust
 use ikigai_encrypt::age::{open, parse_identities, parse_recipients, seal, Error, ExposeSecret, Identity};
 
-let me = Identity::generate();
+let me = Identity::generate_pq(); // post-quantum hybrid: choose it for anything new
 let identities = parse_identities(me.to_string().expose_secret()).unwrap();
 let recipients = parse_recipients(&me.to_public().to_string()).unwrap(); // refuses low order
 
 let sealed = seal(b"state", &recipients).unwrap(); // binary: starts `age-encryption.org/v1`
 assert_eq!(open(&sealed, &identities).unwrap(), b"state");
-assert_eq!(open(&sealed, &[Identity::generate()]).unwrap_err(), Error::NoMatchingKey);
+assert_eq!(open(&sealed, &[Identity::generate_pq()]).unwrap_err(), Error::NoMatchingKey);
 assert!(open(&sealed[..sealed.len() - 1], &identities).unwrap_err().is_corrupt());
 ```
 
@@ -282,9 +349,9 @@ RFC 9180) would sit beside it as `ikigai_encrypt::hpke`.
 ### Plugin keys (Secure Enclave, YubiKey, TPM)
 
 `seal_dyn`, `seal_armored_dyn` and `open_dyn` take age's own key traits, re-exported as
-`DynRecipient` and `DynIdentity`: one seal can name any mix of X25519 recipients and plugin
-recipients (`age1se1…`, `age1yubikey1…`, `age1tpm1…`, `age1tag1…`), and an open can use an
-X25519 identity or a plugin one, so a service reads its secrets with no unlock prompt.
+`DynRecipient` and `DynIdentity`: one seal can name any mix of native recipients and plugin
+recipients that age allows in one file (`age1se1…`, `age1yubikey1…`, `age1tpm1…`, `age1tag1…`), and an open can use a
+native identity or a plugin one, so a service reads its secrets with no unlock prompt.
 
 ```rust,ignore
 // In the HOST, which turns on `age`'s `plugin` feature and may run `age-plugin-se`:

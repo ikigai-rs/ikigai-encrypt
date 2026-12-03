@@ -23,11 +23,11 @@
 #![cfg(feature = "endpoints")]
 
 use age::secrecy::ExposeSecret;
-use age::x25519::Identity;
 use ikigai_core::{
     ArgRef, Capability, ContentId, Error, Exact, FnEndpoint, Invocation, Iri, Kernel, ReprType,
     Representation, Request, Result as CoreResult, Verb,
 };
+use ikigai_encrypt::age::Identity;
 use std::io::Write;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -45,6 +45,9 @@ struct Fixture {
 /// - `urn:key:comments` — an identity file holding only comments;
 /// - `urn:key:missing` — a bound resource answering NotFound;
 /// - `urn:data:binary` — non-UTF-8 bytes, for a by-reference `in`.
+/// - `urn:key:pq-pub` — a bare post-quantum `age1pq1…`; `urn:key:pq-keygen` — its
+///   identity as `age-keygen -pq -o key.txt` writes it;
+/// - `urn:key:mixed` — the X25519 recipient, then the post-quantum one.
 fn fixture() -> Fixture {
     let id = Identity::generate();
     let recipient = id.to_public().to_string();
@@ -53,6 +56,13 @@ fn fixture() -> Fixture {
     let keygen =
         format!("# created: 2026-10-07T00:00:00Z\n# public key: {recipient}\n{identity}\n");
     let several = format!("# laptop\n{other}\n\n# desktop\n{identity}\n");
+    let pq = Identity::generate_pq();
+    let pq_recipient = pq.to_public().to_string();
+    let pq_keygen = format!(
+        "# created: 2026-12-02T00:00:00Z\n# public key: {pq_recipient}\n{}\n",
+        pq.to_string().expose_secret()
+    );
+    let mixed = format!("# old phone\n{recipient}\n# new laptop\n{pq_recipient}\n");
     let serve = |name: &'static str, bytes: Vec<u8>| {
         FnEndpoint::new(name, move |_inv: &Invocation<'_>| {
             Ok(Representation::new(
@@ -88,7 +98,16 @@ fn fixture() -> Fixture {
         .bind(
             Exact::new("urn:data:binary"),
             serve("d-binary", BINARY.to_vec()),
-        );
+        )
+        .bind(
+            Exact::new("urn:key:pq-pub"),
+            serve("k-pq-pub", pq_recipient.clone().into()),
+        )
+        .bind(
+            Exact::new("urn:key:pq-keygen"),
+            serve("k-pq-keygen", pq_keygen.into()),
+        )
+        .bind(Exact::new("urn:key:mixed"), serve("k-mixed", mixed.into()));
     Fixture {
         kernel: Kernel::new(Arc::new(space)),
         recipient,
@@ -162,6 +181,8 @@ fn round_trip(f: &Fixture, plain: &[u8]) -> Vec<u8> {
 }
 
 /// age-encrypt `plain` WITHOUT armor: the binary `.age` the `age` CLI writes by default.
+/// Called with an X25519 recipient, which age 0.13 deprecates for new files.
+#[allow(deprecated)]
 fn binary_age(recipient: &str, plain: &[u8]) -> Vec<u8> {
     let r = age::x25519::Recipient::from_str(recipient).unwrap();
     let enc = age::Encryptor::with_recipients(std::iter::once(&r as &dyn age::Recipient)).unwrap();
@@ -594,4 +615,60 @@ fn content_store_input_round_trips() {
             BINARY
         );
     }
+}
+
+// ------------------------------------------------- post-quantum keys (ledger #4702)
+
+/// A post-quantum recipient and identity work through both endpoints.
+#[test]
+fn the_endpoints_seal_and_open_with_post_quantum_keys() {
+    let f = fixture();
+    let sealed = seal(
+        &f,
+        vec![("in", inline(BINARY)), ("to", inline(b"urn:key:pq-pub"))],
+    )
+    .unwrap_or_else(|e| panic!("seal: {e:?}"));
+    let opened = open(
+        &f,
+        vec![
+            ("in", ArgRef::Inline(sealed)),
+            ("key", inline(b"urn:key:pq-keygen")),
+        ],
+    )
+    .unwrap_or_else(|e| panic!("open: {e:?}"));
+    assert_eq!(opened, BINARY);
+}
+
+/// age refuses one file to a post-quantum and an X25519 recipient; the endpoint says so on
+/// `to`, naming both kinds and what to do, and echoes neither key.
+#[test]
+fn a_to_list_mixing_post_quantum_and_x25519_is_invalid_naming_both() {
+    let f = fixture();
+    let err = seal(
+        &f,
+        vec![("in", inline(b"x")), ("to", inline(b"urn:key:mixed"))],
+    )
+    .unwrap_err();
+    let detail = invalid(&err, "to");
+    assert!(detail.starts_with("urn:encrypt:encrypt: "), "{detail}");
+    assert!(detail.contains("classical recipient"), "{detail}");
+    assert!(detail.contains("post-quantum recipient"), "{detail}");
+    assert!(detail.contains("age-keygen -pq"), "{detail}");
+    assert!(!detail.contains(&f.recipient), "no key is echoed: {detail}");
+}
+
+/// An empty key resource names both kinds of key it expects.
+#[test]
+fn an_empty_key_resource_names_both_kinds_expected() {
+    let f = fixture();
+    let err = open(
+        &f,
+        vec![("in", inline(b"x")), ("key", inline(b"urn:key:comments"))],
+    )
+    .unwrap_err();
+    let detail = invalid(&err, "key");
+    assert!(
+        detail.contains("AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1…"),
+        "{detail}"
+    );
 }

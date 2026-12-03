@@ -134,8 +134,10 @@ fn a_bad_key_line_is_named_by_number_and_never_echoed() {
 /// The file ikigai-layers writes today (`src/at_rest.rs`, layers PR 34): age 0.11 called
 /// directly, one x25519 recipient, binary, no armor. Built here exactly as at_rest.rs
 /// builds it, and opened with the new `open`, so arc 2 can switch layers over with every
-/// existing state directory still readable.
+/// existing state directory still readable. age 0.13 deprecates X25519 sealing; that is
+/// the point here, since every state directory in the field was written this way.
 #[test]
+#[allow(deprecated)]
 fn a_file_sealed_the_way_layers_at_rest_seals_opens() {
     let identity = age::x25519::Identity::generate();
     let recipient = identity.to_public();
@@ -158,7 +160,11 @@ fn a_file_sealed_the_way_layers_at_rest_seals_opens() {
     assert_eq!(open(&sealed, &identities).unwrap(), plaintext);
 
     // And the other direction: what the new `seal` writes, at_rest.rs `open_with` opens.
-    let ours = seal(plaintext, &[recipient]).unwrap();
+    let ours = seal(
+        plaintext,
+        &[ikigai_encrypt::age::Recipient::X25519(recipient)],
+    )
+    .unwrap();
     let decryptor = age::Decryptor::new(&ours[..]).unwrap();
     let mut reader = decryptor
         .decrypt(std::iter::once(&identity as &dyn age::Identity))

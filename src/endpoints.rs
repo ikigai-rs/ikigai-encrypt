@@ -174,14 +174,19 @@ fn sub_failure(who: &str, arg: &str, iri: &Iri, error: Error) -> Error {
 
 /// The ONE place a library [`lib::Error`] becomes a kernel [`Error`], for the endpoint
 /// `who`. The key-list failures land on that endpoint's key argument (`to` for encrypt,
-/// `key` for decrypt) and name the line, never its text. For an open: not age at all is
+/// `key` for decrypt) and name the line, never its text; a recipient list that mixes kinds
+/// age will not seal together lands on `to`, naming both kinds. For an open: not age at all is
 /// `InvalidArgument` on `in`; a key that does not match, or a header that was altered, is
 /// `Denied`; a payload that does not authenticate is an `Endpoint` failure.
 pub(crate) fn kernel_error(who: &str, error: lib::Error) -> Error {
     let (arg, kind, expected) = if who == "urn:encrypt:decrypt" {
-        ("key", "identity", "AGE-SECRET-KEY-1…")
+        (
+            "key",
+            "identity",
+            "AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1…",
+        )
     } else {
-        ("to", "recipient", "age1…")
+        ("to", "recipient", "age1pq1… or age1…")
     };
     let invalid = |name: &str, detail: String| Error::InvalidArgument {
         name: name.to_string(),
@@ -196,9 +201,9 @@ pub(crate) fn kernel_error(who: &str, error: lib::Error) -> Error {
             arg,
             format!("{who}: the `{arg}` resource holds no age {kind} (expected {expected})"),
         ),
-        e @ (lib::Error::LowOrder { .. } | lib::Error::Unchecked { .. }) => {
-            invalid(arg, format!("{who}: {e}"))
-        }
+        e @ (lib::Error::LowOrder { .. }
+        | lib::Error::Unchecked { .. }
+        | lib::Error::IncompatibleRecipients { .. }) => invalid(arg, format!("{who}: {e}")),
         lib::Error::NotAge(why) => invalid(
             "in",
             format!("{who}: `in` is not age ciphertext (armored or binary): {why}"),
@@ -225,8 +230,8 @@ impl Endpoint for Encrypt {
         let plaintext = input_bytes(inv, WHO).await?;
         let key_text = resolve_key(inv, &to, "to", WHO).await?;
 
-        // One or more `age1…` recipients (one per non-empty line) → multi-recipient
-        // encrypt, every one of them checked for low order before age sees it.
+        // One or more `age1pq1…`/`age1…` recipients (one per non-empty line) →
+        // multi-recipient encrypt, every X25519 one checked for low order before age sees it.
         // An empty list is refused by the parse, with the same typed error.
         let recipients = lib::parse_recipients(&key_text).map_err(|e| kernel_error(WHO, e))?;
 
@@ -261,12 +266,13 @@ impl Endpoint for Encrypt {
 
     fn describe(&self) -> Description {
         Description::new("encrypt")
-            .title("Encrypt (age / X25519)")
+            .title("Encrypt (age: post-quantum hybrid or X25519)")
             .summary(
-                "Seal bytes to one or more recipient public keys (age X25519), emitting ASCII-\
-                 armored age ciphertext. Pass the bytes as `in` (or pipe them as `content`) and \
+                "Seal bytes to one or more recipient public keys (age: post-quantum hybrid \
+                 mlkem768x25519 or X25519, one kind per file), emitting ASCII-armored age \
+                 ciphertext. Pass the bytes as `in` (or pipe them as `content`) and \
                  the recipient key resource as `to=` (a `urn:…`/`file:` resolving to one or more \
-                 `age1…` recipients, one per line — multi-recipient, so an inbox seals to every \
+                 `age1pq1…` or `age1…` recipients, one per line — multi-recipient, so an inbox seals to every \
                  device). Body calls stream through age without collecting the input. Open: anyone \
                  may encrypt to a public key. No keygen here.",
             )
@@ -286,7 +292,8 @@ impl Endpoint for Encrypt {
                 ArgSpec::new("to")
                     .summary(
                         "recipient public-key resource: ONE IRI whose bytes list one or more \
-                         age1… recipients, one per line",
+                         age1pq1… (post-quantum) or age1… (X25519) recipients, one per line, \
+                         all of one kind",
                     )
                     .class(XSD_ANY_URI),
             )
@@ -370,11 +377,12 @@ impl Endpoint for Decrypt {
 
     fn describe(&self) -> Description {
         Description::new("decrypt")
-            .title("Decrypt (age / X25519)")
+            .title("Decrypt (age: post-quantum hybrid or X25519)")
             .summary(
                 "Open age ciphertext (ASCII-armored or binary) with a kernel-resolved identity. \
                  Pass the ciphertext as `in` (or piped `content`) and the identity resource as \
-                 `key=` (an age identity file: one or more `AGE-SECRET-KEY-1…` lines, `#` \
+                 `key=` (an age identity file: one or more `AGE-SECRET-KEY-PQ-1…` or \
+                 `AGE-SECRET-KEY-1…` lines, `#` \
                  comments allowed). Requires the urn:cap:decrypt capability (it wields the \
                  private key); a wrong key or tampered ciphertext is a typed Denied/error. Streamed \
                  body inputs decrypt incrementally; plaintext past the run byte budget is OverBudget.",
@@ -394,7 +402,7 @@ impl Endpoint for Decrypt {
                 ArgSpec::new("key")
                     .summary(
                         "the owner's identity resource: an age identity file \
-                         (AGE-SECRET-KEY-1… lines)",
+                         (AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines)",
                     )
                     .class(XSD_ANY_URI),
             )
