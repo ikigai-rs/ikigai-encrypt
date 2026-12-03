@@ -614,7 +614,7 @@ fn endless_header(first: Vec<u8>, chunk: Vec<u8>, count: usize, polled: Arc<Atom
     ))
 }
 
-/// age 0.11 buffers a header whole until it parses. A streamed header that never ends
+/// age buffers a header whole until it parses. A streamed header that never ends
 /// is refused at a fixed bound, as `OverBudget`, without draining the producer: before,
 /// all 8 MiB was read and held under a 1 KiB budget, then refused only at end of input.
 #[test]

@@ -4,7 +4,7 @@
 //! panic". Audit round 3 (ledger #853, bug 1) broke that promise from the OPEN side:
 //! a syntactically valid `age1…` recipient whose point has small order (u = 0, u = 1,
 //! the order-8 points, and their non-canonical spellings) makes the DH output
-//! all-zero, and `age` 0.11 answers an all-zero shared secret with
+//! all-zero, and `age` (0.11, and still 0.13) answers an all-zero shared secret with
 //! `panic!("Generated the all-zero esk; OS RNG is likely failing!")`. `encrypt` needs
 //! no capability, so a caller holding nothing could take down any host that does not
 //! catch unwinds — the MCP projection among them.
